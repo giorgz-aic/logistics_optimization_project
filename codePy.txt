@@ -1,0 +1,98 @@
+import sqlite3
+import pandas as pd
+import matplotlib.pyplot as plt
+
+pd.set_option('display.max_columns', None)
+pd.set_option('display.max_colwidth', None)
+pd.set_option('display.max_rows', None)
+pd.set_option('display.width', None)
+conn = sqlite3.connect('ThatOne1.db')
+to_load = [
+    ('D:/ProjectP/ThatOne/Primary.csv', 'primary'),
+    ('D:/ProjectP/ThatOne/Refinded.csv', 'refinded'),
+]
+for path, table_name in to_load:
+    df = pd.read_csv(path, encoding='latin-1')
+    df.to_sql(table_name, conn, if_exists='replace')
+##
+query = ('''WITH abc AS (
+    SELECT DISTINCT 
+        Origin_Location AS City_from, 
+        Destination_Location AS City_to 
+    FROM "primary"
+),
+sac AS (
+SELECT 
+    abc.City_from as "City From",
+    abc.City_to as "City To",
+    round(SUM(CASE WHEN r."On time Delivery" = 1 THEN 1 ELSE 0 END) * 100.0 / COUNT(*),1) AS "Percentage of Success",
+     count(*) * 100.00/(select count(*) from refinded) as "Percentage of Flow", count(*) as Count
+
+FROM "primary" p
+JOIN abc ON abc.City_from = p.Origin_Location 
+        AND abc.City_to = p.Destination_Location
+JOIN refinded r ON p.BookingID = r."Delivery Id"
+GROUP BY abc.City_from, abc.City_to
+Having count(*) > 10
+order by "Percentage of Success" desc, "Percentage of Flow" desc)
+
+select *, round("Percentage of Success" * "Percentage of Flow") as K
+from sac
+'''
+         )
+result = pd.read_sql(query, conn)
+print(result)
+
+AvgK = (result['K'] * result['Percentage of Flow']).sum() / result['Percentage of Flow'].sum()
+
+sorted1 = result.sort_values('K')
+RouToOpt = sorted1.head(int(len(sorted1) * 0.3))  # 30% худших по K
+
+RouTMoveT = result.nlargest(int(len(result) * 0.2), 'K')  # 20% лучших маршрутов
+
+total_flow_origin = result['Percentage of Flow'].sum()
+moved_flow = RouToOpt['Percentage of Flow'].sum()
+
+BestRouK = (RouTMoveT['K'] * RouTMoveT['Percentage of Flow']).sum() / RouTMoveT['Percentage of Flow'].sum()
+
+NewK = 0
+for idx, row in result.iterrows():
+    if idx in RouToOpt.index:
+        NewK += BestRouK * row['Percentage of Flow']
+    else:
+        NewK += row['K'] * row['Percentage of Flow']
+
+NewAvgK = NewK / result['Percentage of Flow'].sum()
+
+improvement = ((NewAvgK - AvgK) / AvgK) * 100
+
+print('=' * 50)
+print(f"Текущая средняя K (взвешенная): {AvgK:.2f}")
+
+print('Результаты оптимизации:')
+print(f"Перенесено потока: {moved_flow:.2f}%")
+print(f"Новая средняя эффективность: {NewAvgK:.2f}")
+print(f"Процент оптимизации: {improvement:.2f}%")
+
+##                                                                                    ВИЗУАЛИЗАЦИЯ
+categories = ['Текущая', 'После оптимизации']
+values = [AvgK, NewAvgK]
+
+plt.figure(figsize=(8, 6))
+bars = plt.bar(categories, values, color=['#FF6B6B', '#4ECDC4'])
+for bar in bars:
+    height = bar.get_height()
+    plt.text(bar.get_x() + bar.get_width()/2., height,
+             f'{height:.1f}',
+             ha='center', va='bottom', fontsize=14, fontweight='bold')
+
+plt.text(0.5, max(values)/2, f'+{improvement:.1f}%',
+         fontsize=20, color='green', fontweight='bold',
+         bbox=dict(facecolor='white', alpha=0.8, edgecolor='green'))
+
+plt.ylabel('Эффективность (K)', fontsize=12)
+plt.title('Результат оптимизации маршрутов', fontsize=14, fontweight='bold')
+plt.grid(axis='y', alpha=0.3)
+
+plt.tight_layout()
+plt.show()
